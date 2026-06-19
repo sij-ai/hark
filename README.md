@@ -136,22 +136,31 @@ concat demuxer; otherwise the app falls back to raw byte concatenation.
 
 Create shows in the Django admin (`/admin/feed/show/`). Each gets a slug and an
 auto-generated `secure_token`. Episodes default to the `default` show (created
-automatically by the migration); pass `show_id` to target another show.
+automatically by the migration); pass `show_id` to target another show. Set a
+show's `notification_email` to receive an emailed transcript when a briefing is
+generated (see [Email](#email-ingestion--receipts)).
 
-## RSS sources & briefings
+## Sources & briefings
 
-A show can have RSS `Source`s (add them in the admin under a show, or at
-`/admin/feed/source/`). The ingestion loop is triggered manually — there is no
-scheduler yet.
+A show can have `Source`s (add them in the admin under a show, or at
+`/admin/feed/source/`). A source is either `rss` (a feed URL) or `email` (an
+IMAP inbox). The ingestion loop is triggered manually — there is no scheduler.
+
+### From the Django admin (recommended)
+
+- **Sources** list → select sources → **"Fetch selected sources"**. RSS sources
+  enqueue `fetch_source`; email sources enqueue `poll_email_source`.
+- **Shows** list → select shows → **"Generate briefings for selected shows"**.
+
+### From the API
 
 ```bash
 MASTER=your-master-token
 
-# 1. Ingest a source's feed entries into SourceItems (dedupes by URL hash,
-#    extracts each article's text). Returns 202; the worker does the work.
+# Ingest a source (RSS feed or email inbox). Returns 202; the worker does it.
 curl -X POST "http://localhost:8000/sources/<source_id>/fetch?token=$MASTER"
 
-# 2. Synthesize the show's un-briefed items into ONE briefing episode.
+# Synthesize the show's un-briefed items into ONE briefing episode.
 curl -X POST "http://localhost:8000/shows/<show_id>/briefings?token=$MASTER"
 ```
 
@@ -160,6 +169,22 @@ single LLM call to merge them into one narration script, generates audio, and
 creates a ready `Episode` on the show. The episode's show notes list the source
 titles and links, and each ingested item is marked `is_briefed` so it isn't
 reused. If there are no new items, the job exits without creating an episode.
+
+## Email ingestion & receipts
+
+Configure the `email` block in `config.yaml` (see `config.example.yaml`):
+
+- **IMAP** (`imap_host`, `imap_user`, `imap_pass`, `imap_folder`) powers email
+  `Source`s. `poll_email_source` connects, reads `UNSEEN` messages, turns each
+  into a `SourceItem` (subject as title, body extracted — HTML is run through the
+  article extractor), dedupes by `Message-ID`, and marks the message `SEEN`.
+- **SMTP** (`smtp_host`, `from_address`, …) powers briefing receipts. When a
+  show has a `notification_email` and SMTP is configured, finishing a briefing
+  emails that address the cited sources plus the full transcript.
+
+Both are optional and fail gracefully: an unconfigured/unreachable IMAP server
+skips or fails just that job, and without SMTP the app uses Django's console
+email backend (no mail sent) — neither crashes the worker or web app.
 
 ## Creating an episode
 
