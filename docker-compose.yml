@@ -1,0 +1,75 @@
+services:
+  db:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hark
+      POSTGRES_USER: hark
+      POSTGRES_PASSWORD: hark
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hark -d hark"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  web:
+    build: .
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             gunicorn hark_project.wsgi:application --bind 0.0.0.0:8000"
+    ports:
+      - "8000:8000"
+    environment:
+      POSTGRES_DB: hark
+      POSTGRES_USER: hark
+      POSTGRES_PASSWORD: hark
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      REDIS_URL: "redis://redis:6379/0"
+      DJANGO_DEBUG: "false"
+    volumes:
+      # Mount config read-only so secrets stay on the host, not baked into the image.
+      - ./config.yaml:/app/config.yaml:ro
+      - media-data:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: python manage.py rqworker default
+    environment:
+      POSTGRES_DB: hark
+      POSTGRES_USER: hark
+      POSTGRES_PASSWORD: hark
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      REDIS_URL: "redis://redis:6379/0"
+      DJANGO_DEBUG: "false"
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - media-data:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pg-data:
+  media-data:

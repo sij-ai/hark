@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+.gitignore
+*.sqlite3
+*.db
+media/
+_testmedia/
+config.yaml
+.venv/
+venv/
+codebase.md

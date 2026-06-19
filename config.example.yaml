@@ -1,0 +1,54 @@
+# Copy this file to config.yaml and fill in your own values.
+# Do NOT commit a config.yaml containing real secrets.
+#
+# NOTE: Postgres credentials and the Django SECRET_KEY are NOT set here — they
+# come from environment variables (see docker-compose.yml / settings.py).
+
+rss:
+  # REQUIRED. Must NOT be a placeholder and must be at least 16 characters, or
+  # the app refuses to start. Generate one with:
+  #   python -c "import secrets; print(secrets.token_urlsafe(32))"
+  secure_token: "change-me-to-a-long-random-string"
+  title: "My Private Podcast"
+  description: "Your personal AI-generated podcast feed"
+  # Public base URL of this app; used to build /audio enclosure links.
+  link: "http://localhost:8000"
+  language: "en-us"
+  image_url: ""
+  author: "Personal Podcast"
+  # true  -> RSS <enclosure> uses /audio/<id>.mp3?token=... and the media dir
+  #          is NOT served publicly (token required to reach any audio).
+  # false -> RSS <enclosure> uses the stored public URL and Django serves the
+  #          media dir publicly at /media/.
+  private_audio_urls: true
+
+storage:
+  backend: "local"          # "local" (this app serves files) or "s3" (Storj/S3)
+  local_dir: "./media"      # where MP3s are written when backend == "local"
+  # Required ONLY when backend == "local" AND private_audio_urls == false.
+  public_base_url: ""
+
+# Only needed when storage.backend == "s3".
+storj:
+  endpoint_url: "https://gateway.storjshare.io"
+  access_key: "your-access-key"
+  secret_key: "your-secret-key"
+  bucket: "podcast"
+  region: "us-east-1"
+  public_base_url: ""       # optional override for public audio URLs
+
+redis:
+  # Used when REDIS_URL env var is unset. Docker Compose sets REDIS_URL to
+  # redis://redis:6379/0, which overrides this.
+  url: "redis://localhost:6379/0"
+
+openrouter:
+  api_key: "your-openrouter-api-key"
+  model: "anthropic/claude-sonnet-4-20250514"
+  base_url: "https://openrouter.ai/api/v1"
+  max_tokens: 4096
+
+elevenlabs:
+  api_key: "your-elevenlabs-api-key"
+  voice_id: "21m00Tcm4TlvDq8ikWAM"
+  model_id: "eleven_multilingual_v2"
