@@ -52,3 +52,18 @@ elevenlabs:
   api_key: "your-elevenlabs-api-key"
   voice_id: "21m00Tcm4TlvDq8ikWAM"
   model_id: "eleven_multilingual_v2"
+
+# Optional. IMAP is used to ingest email Sources; SMTP sends briefing receipts.
+# Leave blank to disable: IMAP-less email sources are skipped, and without SMTP
+# the app falls back to the console email backend (no mail is sent).
+email:
+  imap_host: ""
+  imap_port: 993
+  imap_user: ""
+  imap_pass: ""
+  imap_folder: "INBOX"
+  smtp_host: ""
+  smtp_port: 587
+  smtp_user: ""
+  smtp_pass: ""
+  from_address: ""        # e.g. "hark@example.com" — required to send receipts

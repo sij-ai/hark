@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 
 from django.conf import settings
 from django.db import transaction
 from django_rq import job
 
 from .models import Episode, Source, SourceItem
+
+logger = logging.getLogger(__name__)
 
 # Cap on how many items a single briefing folds together.
 BRIEFING_ITEM_LIMIT = 10
@@ -217,6 +220,149 @@ def fetch_source(source_id: int) -> dict:
     }
 
 
+def _decode_header(raw: str | None) -> str:
+    """Decode an RFC 2047 email header (e.g. a Subject) to a plain str."""
+    from email.header import decode_header, make_header
+
+    if not raw:
+        return ""
+    try:
+        return str(make_header(decode_header(raw)))
+    except Exception:
+        return raw
+
+
+def _extract_email_body(message) -> str:
+    """Return readable text from an email.message.Message.
+
+    Prefers a text/plain part; falls back to text/html run through the existing
+    extractor. Walks multipart messages and skips attachments.
+    """
+    from extractor import extract_from_html
+
+    def _part_text(part) -> str:
+        charset = part.get_content_charset() or "utf-8"
+        try:
+            return part.get_payload(decode=True).decode(charset, errors="replace")
+        except Exception:
+            return ""
+
+    plain_parts: list[str] = []
+    html_parts: list[str] = []
+
+    if message.is_multipart():
+        for part in message.walk():
+            if part.is_multipart():
+                continue
+            disposition = str(part.get("Content-Disposition") or "")
+            if "attachment" in disposition.lower():
+                continue
+            ctype = part.get_content_type()
+            if ctype == "text/plain":
+                plain_parts.append(_part_text(part))
+            elif ctype == "text/html":
+                html_parts.append(_part_text(part))
+    else:
+        if message.get_content_type() == "text/html":
+            html_parts.append(_part_text(message))
+        else:
+            plain_parts.append(_part_text(message))
+
+    plain = "\n".join(p for p in plain_parts if p).strip()
+    if plain:
+        return plain
+    html = "\n".join(p for p in html_parts if p).strip()
+    if html:
+        return extract_from_html(html).strip()
+    return ""
+
+
+@job
+def poll_email_source(source_id: int) -> dict:
+    """RQ job: ingest UNSEEN emails from an email Source's IMAP inbox.
+
+    Connects with imaplib, searches the configured folder for unread messages,
+    turns each into a SourceItem (subject as title, decoded body as content),
+    dedupes by Message-ID (or Subject+Date), and marks the message SEEN so it is
+    not reprocessed. Non-email sources and unconfigured/failed IMAP exit
+    gracefully without raising — the worker keeps running.
+    """
+    import email
+    import imaplib
+
+    source = Source.objects.filter(pk=source_id).select_related("show").first()
+    if source is None:
+        return {"error": f"Source {source_id} not found"}
+    if source.source_type != "email":
+        return {"status": "skipped", "reason": "not an email source", "source_id": source_id}
+
+    cfg = settings.HARK_CONFIG.email
+    if not cfg.imap_configured:
+        logger.warning("poll_email_source: IMAP is not configured; skipping")
+        return {"status": "skipped", "reason": "imap not configured", "source_id": source_id}
+
+    created = 0
+    skipped = 0
+    conn = None
+    try:
+        conn = imaplib.IMAP4_SSL(cfg.imap_host, cfg.imap_port)
+        conn.login(cfg.imap_user, cfg.imap_pass)
+        conn.select(cfg.imap_folder)
+
+        typ, data = conn.search(None, "UNSEEN")
+        if typ != "OK":
+            return {"status": "ok", "source_id": source_id, "created": 0, "skipped": 0}
+
+        msg_nums = data[0].split()
+        for num in msg_nums:
+            typ, msg_data = conn.fetch(num, "(RFC822)")
+            if typ != "OK" or not msg_data or not msg_data[0]:
+                continue
+            message = email.message_from_bytes(msg_data[0][1])
+
+            subject = _decode_header(message.get("Subject")) or "Untitled email"
+            message_id = (message.get("Message-ID") or "").strip()
+            date = (message.get("Date") or "").strip()
+            basis = message_id or f"{subject}|{date}"
+            content_hash = hashlib.sha256(basis.encode("utf-8")).hexdigest()
+
+            if SourceItem.objects.filter(
+                source=source, content_hash=content_hash
+            ).exists():
+                skipped += 1
+                # Still mark seen so we don't keep fetching the same message.
+                conn.store(num, "+FLAGS", "\\Seen")
+                continue
+
+            body = _extract_email_body(message)
+            SourceItem.objects.create(
+                show=source.show,
+                source=source,
+                title=subject[:500],
+                url="",
+                content_text=body,
+                content_hash=content_hash,
+            )
+            created += 1
+            conn.store(num, "+FLAGS", "\\Seen")
+
+        return {
+            "status": "ok",
+            "source_id": source_id,
+            "created": created,
+            "skipped": skipped,
+        }
+    except (imaplib.IMAP4.error, OSError) as e:
+        logger.exception("poll_email_source: IMAP error for source %s", source_id)
+        return {"status": "failed", "source_id": source_id, "error": str(e)}
+    finally:
+        if conn is not None:
+            try:
+                conn.logout()
+            except Exception:
+                pass
+
+
 def _briefing_summary(items: list[SourceItem]) -> str:
     """Markdown bullet list of the sources used, for the episode show notes."""
     lines = ["Sources in this briefing:", ""]
@@ -226,6 +372,39 @@ def _briefing_summary(items: list[SourceItem]) -> str:
         else:
             lines.append(f"- {item.title}")
     return "\n".join(lines)
+
+
+def _send_briefing_receipt(show, episode: Episode, script: str, summary: str) -> bool:
+    """Email a briefing receipt to the show's notification_email, if set.
+
+    Returns True if an email was sent. Failures (bad SMTP creds, network) are
+    logged and swallowed so a briefing is never lost to a mail problem.
+    """
+    if not show.notification_email:
+        return False
+    if not settings.HARK_CONFIG.email.smtp_configured:
+        logger.info("briefing receipt skipped: SMTP not configured")
+        return False
+
+    from django.core.mail import send_mail
+
+    body = f"{summary}\n\n---\n\nTranscript:\n\n{script}"
+    try:
+        send_mail(
+            subject=episode.title,
+            message=body,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[show.notification_email],
+            fail_silently=False,
+        )
+        return True
+    except Exception:
+        logger.exception(
+            "briefing receipt failed to send for show %s episode %s",
+            show.pk,
+            episode.pk,
+        )
+        return False
 
 
 @job
@@ -269,10 +448,11 @@ def generate_briefing(show_id: int) -> dict:
         )
     )
 
+    summary = _briefing_summary(items)
     episode = Episode.objects.create(
         show_id=show_id,
         title="Daily Briefing",
-        summary=_briefing_summary(items),
+        summary=summary,
         summarize=False,
         status="processing",
     )
@@ -289,10 +469,14 @@ def generate_briefing(show_id: int) -> dict:
     with transaction.atomic():
         SourceItem.objects.filter(pk__in=[i.pk for i in items]).update(is_briefed=True)
 
+    # Async receipt: email the transcript + cited sources to the show's owner.
+    receipt_sent = _send_briefing_receipt(episode.show, episode, script, summary)
+
     return {
         "status": "ready",
         "show_id": show_id,
         "episode_id": episode.pk,
         "audio_url": audio_url,
         "item_count": len(items),
+        "receipt_sent": receipt_sent,
     }

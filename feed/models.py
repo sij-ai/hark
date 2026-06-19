@@ -24,6 +24,8 @@ class Show(models.Model):
     slug = models.SlugField(unique=True)
     description = models.TextField(blank=True, default="")
     secure_token = models.CharField(max_length=64, default=generate_show_token)
+    # Optional address that receives an SMTP receipt when a briefing is generated.
+    notification_email = models.CharField(max_length=254, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

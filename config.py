@@ -77,6 +77,34 @@ class ElevenLabsConfig:
 
 
 @dataclass
+class EmailConfig:
+    """IMAP (ingestion) + SMTP (receipts) settings. All optional.
+
+    ``imap_configured`` / ``smtp_configured`` report whether enough fields are
+    present to attempt a connection, so jobs can skip gracefully when not set.
+    """
+
+    imap_host: str = ""
+    imap_port: int = 993
+    imap_user: str = ""
+    imap_pass: str = ""
+    imap_folder: str = "INBOX"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    from_address: str = ""
+
+    @property
+    def imap_configured(self) -> bool:
+        return bool(self.imap_host and self.imap_user and self.imap_pass)
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.smtp_host and self.from_address)
+
+
+@dataclass
 class Config:
     rss: RSSConfig = field(default_factory=RSSConfig)
     storj: StorjConfig = field(default_factory=StorjConfig)
@@ -84,6 +112,7 @@ class Config:
     redis: RedisConfig = field(default_factory=RedisConfig)
     openrouter: OpenRouterConfig = field(default_factory=OpenRouterConfig)
     elevenlabs: ElevenLabsConfig = field(default_factory=ElevenLabsConfig)
+    email: EmailConfig = field(default_factory=EmailConfig)
 
 
 def _validate(config: Config) -> None:
@@ -178,6 +207,18 @@ def load_config(path: str | Path = "config.yaml") -> Config:
             api_key=str(raw.get("elevenlabs", {}).get("api_key", "")),
             voice_id=str(raw.get("elevenlabs", {}).get("voice_id", "21m00Tcm4TlvDq8ikWAM")),
             model_id=str(raw.get("elevenlabs", {}).get("model_id", "eleven_multilingual_v2")),
+        ),
+        email=EmailConfig(
+            imap_host=str(raw.get("email", {}).get("imap_host", "")),
+            imap_port=int(raw.get("email", {}).get("imap_port", 993)),
+            imap_user=str(raw.get("email", {}).get("imap_user", "")),
+            imap_pass=str(raw.get("email", {}).get("imap_pass", "")),
+            imap_folder=str(raw.get("email", {}).get("imap_folder", "INBOX")),
+            smtp_host=str(raw.get("email", {}).get("smtp_host", "")),
+            smtp_port=int(raw.get("email", {}).get("smtp_port", 587)),
+            smtp_user=str(raw.get("email", {}).get("smtp_user", "")),
+            smtp_pass=str(raw.get("email", {}).get("smtp_pass", "")),
+            from_address=str(raw.get("email", {}).get("from_address", "")),
         ),
     )
 

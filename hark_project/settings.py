@@ -93,6 +93,22 @@ RQ_QUEUES = {
     },
 }
 
+# --- Email (SMTP for briefing receipts) --------------------------------------
+# Use the real SMTP backend only when a host is configured; otherwise fall back
+# to the console backend so the app never crashes trying to reach a mail server.
+_email_cfg = HARK_CONFIG.email
+if _email_cfg.smtp_configured:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    EMAIL_HOST = _email_cfg.smtp_host
+    EMAIL_PORT = _email_cfg.smtp_port
+    EMAIL_HOST_USER = _email_cfg.smtp_user
+    EMAIL_HOST_PASSWORD = _email_cfg.smtp_pass
+    EMAIL_USE_TLS = True
+    DEFAULT_FROM_EMAIL = _email_cfg.from_address
+else:
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+    DEFAULT_FROM_EMAIL = _email_cfg.from_address or "hark@localhost"
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
