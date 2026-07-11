@@ -217,16 +217,15 @@ def feed_rss(request, slug: str):
     return _render_show_feed(show)
 
 
-@require_http_methods(["GET"])
+@require_http_methods(["GET", "HEAD"])
 def episode_audio(request, episode_id: int):
     """Stream a ready episode's MP3.
 
     Auth: the episode's ``Show.secure_token`` OR the Master Token.
 
-    Local storage: stream the file from disk (the media dir is never served
-    publicly under private routing). S3/Storj: redirect to the stored public
-    URL — structured so an app-proxied private S3 stream can replace this later
-    without changing the URL scheme.
+    Local storage: stream the file from disk with byte-range support (required
+    by Apple Podcasts and other podcatchers for streaming/seeking). S3/Storj:
+    redirect to the stored public URL.
     """
     cfg = settings.HARK_CONFIG
     episode = Episode.objects.filter(pk=episode_id).select_related("show").first()
@@ -249,12 +248,15 @@ def episode_audio(request, episode_id: int):
 
     if cfg.storage.backend == "local":
         from storage import local_audio_path
+        from ranged_response import RangedFileResponse
 
         try:
             path = local_audio_path(episode.object_key, cfg.storage)
         except (FileNotFoundError, ValueError):
             return JsonResponse({"detail": "Audio file not found"}, status=404)
-        return FileResponse(open(path, "rb"), content_type="audio/mpeg")
+        return RangedFileResponse(
+            request, path, content_type="audio/mpeg", filename=f"{episode.pk}.mp3"
+        )
 
     # S3/Storj fallback for this batch.
     if not episode.audio_url:
