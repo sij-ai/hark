@@ -255,7 +255,7 @@ def episode_audio(request, episode_id: int):
         except (FileNotFoundError, ValueError):
             return JsonResponse({"detail": "Audio file not found"}, status=404)
         return RangedFileResponse(
-            request, path, content_type="audio/mpeg", filename=f"{episode.pk}.mp3"
+            request, open(path, "rb"), content_type="audio/mpeg", filename=f"{episode.pk}.mp3"
         )
 
     # S3/Storj fallback for this batch.
